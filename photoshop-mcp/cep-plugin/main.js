@@ -1,0 +1,200 @@
+/* Photoshop MCP Bridge - CEP Plugin Main Script
+ * Polls a temp directory for command files (.jsx), executes them
+ * in Adobe Photoshop's ExtendScript engine, and writes results back. */
+
+var cs = new CSInterface();
+var bridgeRunning = false;
+var pollInterval = null;
+var commandCount = 0;
+var POLL_MS = 200;
+
+var fs = require("fs");
+var path = require("path");
+var os = require("os");
+var tempDir = path.join(os.tmpdir(), "photoshop-mcp-bridge");
+
+function log(msg, cls) {
+  var el = document.getElementById("log");
+  var entry = document.createElement("div");
+  entry.className = "log-entry " + (cls || "");
+  var ts = new Date().toLocaleTimeString();
+  entry.textContent = "[" + ts + "] " + msg;
+  el.appendChild(entry);
+  el.scrollTop = el.scrollHeight;
+  while (el.children.length > 100) el.removeChild(el.firstChild);
+}
+
+function setStatus(state, text) {
+  var dot = document.getElementById("statusDot");
+  dot.className = "status-dot " + state;
+  document.getElementById("statusText").textContent = text;
+}
+
+function ensureDir(dir) {
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+  } catch (e) {
+    log("Error creating dir: " + e.message, "err");
+  }
+}
+
+function listCommandFiles() {
+  try {
+    if (!fs.existsSync(tempDir)) return [];
+    var files = fs.readdirSync(tempDir);
+    return files
+      .filter(function (f) { return f.indexOf("cmd_") === 0 && f.indexOf(".jsx") > 0; })
+      .sort();
+  } catch (e) {
+    return [];
+  }
+}
+
+function readFile(filePath) {
+  try {
+    return fs.readFileSync(filePath, "utf-8");
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeFile(filePath, content) {
+  try {
+    fs.writeFileSync(filePath, content, "utf-8");
+    return true;
+  } catch (e) {
+    log("Error writing " + filePath + ": " + e.message, "err");
+    return false;
+  }
+}
+
+function deleteFile(filePath) {
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch (e) {}
+}
+
+function executeScript(script, callback) {
+  cs.evalScript(script, function (result) {
+    callback(result);
+  });
+}
+
+function processCommands() {
+  var cmdFiles = listCommandFiles();
+  for (var i = 0; i < cmdFiles.length; i++) {
+    processOneCommand(cmdFiles[i]);
+  }
+}
+
+function processOneCommand(cmdFileName) {
+  var cmdFilePath = path.join(tempDir, cmdFileName);
+  var script = readFile(cmdFilePath);
+  if (!script) {
+    log("Failed to read: " + cmdFileName, "err");
+    deleteFile(cmdFilePath);
+    return;
+  }
+
+  var id = cmdFileName.replace("cmd_", "").replace(".jsx", "");
+  var resFilePath = path.join(tempDir, "res_" + id + ".json");
+
+  log("Executing: " + cmdFileName + " (" + script.length + " chars)", "cmd");
+  deleteFile(cmdFilePath);
+
+  executeScript(script, function (result) {
+    commandCount++;
+    document.getElementById("cmdCount").textContent = commandCount;
+
+    var response;
+    try {
+      if (result && result !== "undefined" && result !== "null") {
+        var parsed = JSON.parse(result);
+        response = JSON.stringify(parsed);
+      } else {
+        response = JSON.stringify({ success: true, data: result || null });
+      }
+      log("Result: OK", "ok");
+    } catch (e) {
+      if (result && (result.indexOf("Error") === 0 || result === "EvalScript error.")) {
+        response = JSON.stringify({ success: false, error: result });
+        log("Result: " + result, "err");
+      } else {
+        response = JSON.stringify({ success: true, data: result });
+        log("Result: OK (raw)", "ok");
+      }
+    }
+
+    writeFile(resFilePath, response);
+  });
+}
+
+function startBridge() {
+  tempDir = document.getElementById("tempDir").value.trim();
+  if (!tempDir) {
+    log("Please set a temp directory", "err");
+    return;
+  }
+
+  ensureDir(tempDir);
+  bridgeRunning = true;
+  setStatus("connected", "Running — polling " + tempDir);
+  log("Bridge started. Temp dir: " + tempDir);
+
+  document.getElementById("btnStart").disabled = true;
+  document.getElementById("btnStop").disabled = false;
+
+  cs.evalScript("app.name + ' ' + app.version", function (version) {
+    if (version && version !== "undefined" && version !== "EvalScript error.") {
+      log("Connected: " + version, "ok");
+    } else {
+      log("Warning: Could not detect Photoshop version", "err");
+    }
+  });
+
+  pollInterval = setInterval(function () {
+    if (bridgeRunning) processCommands();
+  }, POLL_MS);
+}
+
+function stopBridge() {
+  bridgeRunning = false;
+  if (pollInterval) clearInterval(pollInterval);
+  pollInterval = null;
+
+  setStatus("", "Stopped");
+  log("Bridge stopped");
+
+  document.getElementById("btnStart").disabled = false;
+  document.getElementById("btnStop").disabled = true;
+}
+
+function saveTempDir() {
+  tempDir = document.getElementById("tempDir").value.trim();
+  log("Temp directory saved: " + tempDir);
+  try {
+    localStorage.setItem("ps_mcp_bridge_temp_dir", tempDir);
+  } catch (e) {}
+}
+
+(function init() {
+  document.getElementById("tempDir").value = tempDir;
+
+  try {
+    var saved = localStorage.getItem("ps_mcp_bridge_temp_dir");
+    if (saved) {
+      tempDir = saved;
+      document.getElementById("tempDir").value = tempDir;
+    }
+  } catch (e) {}
+
+  log("Photoshop MCP Bridge CEP plugin loaded");
+  setStatus("waiting", "Ready — click Start Bridge");
+
+  if (fs.existsSync(tempDir)) {
+    log("Temp directory exists, auto-starting...");
+    setTimeout(startBridge, 500);
+  }
+})();

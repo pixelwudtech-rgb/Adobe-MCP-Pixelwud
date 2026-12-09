@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "photoshop": {
+      "command": "node",
+      "args": [
+        "/ABSOLUTE/PATH/TO/adobe-creative-mcp/photoshop-mcp/dist/index.js"
+      ]
+    },
+    "premiere-pro": {
+      "command": "node",
+      "args": [
+        "/ABSOLUTE/PATH/TO/adobe-creative-mcp/premiere-pro-mcp/dist/index.js"
+      ]
+    }
+  }
+}
